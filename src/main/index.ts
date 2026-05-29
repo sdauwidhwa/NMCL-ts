@@ -1,0 +1,48 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { app, BrowserWindow } from "electron";
+
+import { registerGeneratedIpc } from "../generated/main-ipc.js";
+
+const dirname = path.dirname(fileURLToPath(import.meta.url));
+
+app.disableHardwareAcceleration();
+registerGeneratedIpc();
+
+async function createWindow(): Promise<void> {
+  const window = new BrowserWindow({
+    width: 900,
+    height: 700,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      preload: path.join(dirname, "..", "preload.cjs"),
+    },
+  });
+
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devServerUrl) {
+    await window.loadURL(devServerUrl);
+    window.webContents.openDevTools();
+    return;
+  }
+
+  await window.loadFile(path.join(dirname, "..", "renderer", "index.html"));
+}
+
+app.whenReady().then(async () => {
+  await createWindow();
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      void createWindow();
+    }
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") {
+    app.quit();
+  }
+});

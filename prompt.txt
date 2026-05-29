@@ -1,0 +1,30 @@
+As you can see there are 2 repos.
+I am porting my electron project to ts.
+First step. I want a framework that generate ipc and ts def codes. Before developer work on renderer code and before build, that generator is executed.
+The ipc api calls are to be unified as
+```
+// main process declaration
+// also some annotation on these methods
+function TResult apicall1(theOnlyArg : TArg, onProgress : (TMessage) => void, abortSignal : AbortSignal) {...}
+function TResult apicall2(theOnlyArg : TArg, onProgress : (TMessage) => void) {...}
+function TResult apicall3(theOnlyArg : TArg) {...}
+function TResult apicall4() {...}
+
+// renderer usage
+const {promise, abort} = globalThis.apiAbortable.apicall1({arg:"argvalue"}, console.log);
+abort();
+const primise2 = globalThis.api.apicall2({arg:"argvalue"}, console.log);
+const result4 = await globalThis.api.apicall4();
+```
+
+For renderer watching main process events, reuse this progress and abort mechanics.
+Although not a lot of instances (or in other words, performance would not be a problem) but one method should support multiple parallel invocation unless the method specifically prohibit that due to underlying resource consistency.
+
+In order to implement this framework we need these:
+generator that collects methods with annotation and make generated ipc and ts def code.
+static code for allocating and mapping ipc progress callback and abort signal with integer passed in ipc message.
+example of aboratble progress-reporting multi-execution-instance code. await timer in place of real work.
+example of a clock in place of a renderer watching main process workflow.
+
+
+

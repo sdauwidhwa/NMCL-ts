@@ -1,0 +1,21 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"],
+    "rootDir": "..",
+    "outDir": "../../dist",
+    "declaration": true,
+    "sourceMap": true
+  },
+  "include": [
+    "../generated/main-ipc.ts",
+    "../generated/preload-api.ts",
+    "../ipc/**/*.ts",
+    "./**/*.ts",
+    "../preload.ts"
+  ],
+  "exclude": ["../renderer"]
+}
