@@ -140,4 +140,7 @@ vite.config.ts.timestamp-*
 
 
 
-.minecraft
+/.minecraft
+/src/generated
+
+
