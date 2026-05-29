@@ -1,7 +1,10 @@
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 
+import { ensureElectronInstalled } from "./ensure-electron.mjs";
+
 const require = createRequire(import.meta.url);
+await ensureElectronInstalled();
 const electronBinary = require("electron");
 
 const env = {

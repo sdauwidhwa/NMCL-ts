@@ -173,7 +173,7 @@ export function App() {
     <main className="app-root">
       <aside className="sidebar" style={{ width: sidebarWidth }}>
         <header className="sidebar-header">
-          <h1>NMCL</h1>
+          <h1>Minecraft Launcher</h1>
           <div className={apiReady ? "connection ready" : "connection"} />
         </header>
 
@@ -186,7 +186,9 @@ export function App() {
           </button>
         </div>
 
+        <div className="nav-label">Instances</div>
         <nav className="instance-list">
+          {instances.length === 0 && <div className="nav-empty">No instances</div>}
           {instances.map((instance) => (
             <button
               className={view.name === "instance" && view.instance === instance ? "selected" : ""}
@@ -208,7 +210,8 @@ export function App() {
 
       <div
         className="resizer"
-        onMouseDown={() => {
+        onMouseDown={(event) => {
+          event.preventDefault();
           resizing.current = true;
         }}
       />
@@ -517,10 +520,11 @@ function SelectionPanel({
     <section className="selection-panel">
       <header>
         <h3>{title}</h3>
-        <span>{selected ?? "None"}</span>
+        <span>Selected {selected ?? "None"}</span>
       </header>
       {options && options.filter_options.length > 0 && (
         <div className="filter-row">
+          <span>Filters:</span>
           {options.filter_options.map((filter) => (
             <button
               className={selectedFilters.includes(filter) ? "selected" : ""}
