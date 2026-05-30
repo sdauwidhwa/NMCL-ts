@@ -168,7 +168,7 @@ export async function watch_account_refresh(
 }
 
 async function writeAccountsFile(data: Awaited<ReturnType<typeof mcAccountFile.get>>): Promise<void> {
-  mcAccountFile.set(data);
+  await mcAccountFile.setAndFlush(data);
   notifyAccountRefresh();
 }
 

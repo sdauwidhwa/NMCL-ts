@@ -7,7 +7,14 @@ import { format } from "date-fns";
 
 import { downloadFile, fetchJson } from "../utils/common.js";
 import { useAccount } from "./auth.js";
+import {
+  ensureManagedJavaRuntime,
+  getManifestJavaRequirement,
+  type LauncherProgress,
+} from "./java-runtime.js";
+import { ensureNeoForgeClientInstall } from "./neoforge.js";
 import { evaluateManifest } from "./rules.js";
+import { getEffectiveInstanceSettings, type EffectiveInstanceSettings } from "./settings.js";
 
 const DIR_MC = pjoin(process.cwd(), ".minecraft");
 const DIR_INSTS = pjoin(DIR_MC, "versions");
@@ -15,6 +22,8 @@ const DIR_LIBS = pjoin(DIR_MC, "libraries");
 const DIR_ASSETS = pjoin(DIR_MC, "assets");
 const DIR_ASSETS_INDEX = pjoin(DIR_ASSETS, "indexes");
 const DIR_ASSETS_OBJS = pjoin(DIR_ASSETS, "objects");
+const FABRICS_MODLOADER = "Fabrics";
+const NEOFORGE_MODLOADER = "NeoForge";
 
 type VersionManifestVersion = {
   readonly id: string;
@@ -44,13 +53,17 @@ type MinecraftManifest = Record<string, any> & {
     readonly url: string;
   };
   downloads?: {
-    readonly client?: { readonly url: string };
-    readonly server?: { readonly url: string };
+    readonly client?: { readonly sha1?: string; readonly size?: number; readonly url: string };
+    readonly server?: { readonly sha1?: string; readonly size?: number; readonly url: string };
   };
   libraries?: Array<Record<string, any>>;
   arguments?: {
     readonly game?: Array<string | readonly string[]>;
     readonly jvm?: Array<string | readonly string[]>;
+  };
+  javaVersion?: {
+    readonly component?: string;
+    readonly majorVersion?: number;
   };
   mainClass?: string;
 };
@@ -69,9 +82,13 @@ export type LaunchInstanceArg = {
   readonly selected_account?: string | null;
 };
 
-export type DownloadProgress = readonly ["counts", readonly [finished: number, total: number]];
+export type DownloadProgress = LauncherProgress;
 
 type ProgressCallback = (message: DownloadProgress) => void;
+type DownloadExpected = {
+  readonly sha1?: string;
+  readonly size?: number;
+};
 
 /**
  * @ipcApi
@@ -133,15 +150,30 @@ export async function create_instance(
     throw new Error("Instance already exists.");
   }
 
-  const { manifest, patches } = await composeManifest(vanilla, modloaderType, modloaderVersion);
+  const { manifest, patches } = await composeManifest(
+    vanilla,
+    modloaderType,
+    modloaderVersion,
+    onProgress,
+    abortSignal,
+  );
   manifest.id = instName;
 
   const currentInstanceDir = pjoin(DIR_INSTS, instName);
-  await fs.promises.mkdir(currentInstanceDir, { recursive: true });
-  await fs.promises.writeFile(pjoin(currentInstanceDir, "manifest.json"), JSON.stringify(manifest));
-  await fs.promises.writeFile(pjoin(currentInstanceDir, "manifest_patches.json"), JSON.stringify(patches));
+  try {
+    await fs.promises.mkdir(currentInstanceDir, { recursive: true });
+    await fs.promises.writeFile(pjoin(currentInstanceDir, "manifest.json"), JSON.stringify(manifest));
+    await fs.promises.writeFile(pjoin(currentInstanceDir, "manifest_patches.json"), JSON.stringify(patches));
 
-  await downloadResources(instName, onProgress, abortSignal);
+    onProgress(["stage", { key: "java" }]);
+    await ensureManagedJavaRuntime(getManifestJavaRequirement(evaluateManifest(manifest)), onProgress, abortSignal);
+
+    onProgress(["stage", { key: "resources" }]);
+    await downloadResources(instName, onProgress, abortSignal);
+  } catch (error) {
+    await fs.promises.rm(currentInstanceDir, { force: true, recursive: true });
+    throw error;
+  }
 }
 
 /**
@@ -151,53 +183,93 @@ export async function create_instance(
 export async function launch_instance({
   inst_name: instName,
   selected_account: selectedAccount,
-}: LaunchInstanceArg): Promise<void> {
-  const account = await useAccount(selectedAccount);
-  const currentInstanceDir = pjoin(DIR_INSTS, instName);
-  const manifest = evaluateManifest(
-    JSON.parse(await fs.promises.readFile(pjoin(currentInstanceDir, "manifest.json"), "utf8")) as MinecraftManifest,
+}: LaunchInstanceArg, onProgress: ProgressCallback, abortSignal: AbortSignal): Promise<void> {
+  abortSignal.throwIfAborted();
+
+  const effectiveSettings = await getEffectiveInstanceSettings(instName);
+  const account = await useAccount(
+    selectedAccount !== undefined ? selectedAccount : effectiveSettings.selectedAccountId,
   );
+  const currentInstanceDir = pjoin(DIR_INSTS, instName);
+  const manifestPath = pjoin(currentInstanceDir, "manifest.json");
+  const storedManifest = JSON.parse(await fs.promises.readFile(manifestPath, "utf8")) as MinecraftManifest;
+  if (isNeoForgeManifest(storedManifest)) {
+    stripNeoForgeVanillaDownloads(storedManifest);
+    await fs.promises.writeFile(manifestPath, JSON.stringify(storedManifest));
+  }
+  const manifest = evaluateManifest(storedManifest);
+  if (isNeoForgeManifest(manifest)) {
+    stripNeoForgeVanillaDownloads(manifest);
+  }
   await fs.promises.writeFile(
     pjoin(currentInstanceDir, "manifest_evaluated.json"),
     JSON.stringify(manifest),
   );
 
+  let javaExecutablePath = effectiveSettings.javaPath;
+  if (!javaExecutablePath) {
+    onProgress(["stage", { key: "java" }]);
+    const javaRuntime = await ensureManagedJavaRuntime(
+      getManifestJavaRequirement(manifest),
+      onProgress,
+      abortSignal,
+    );
+    abortSignal.throwIfAborted();
+    javaExecutablePath = javaRuntime.executablePath;
+  }
+
   const nativeDir = pjoin(currentInstanceDir, "natives");
   await unpackNatives(manifest, nativeDir);
 
-  const classpath = [
-    ...buildClasspath(deduplicateLibraries(manifest.libraries ?? [])),
-    pjoin(currentInstanceDir, "client.jar"),
-  ].join(process.platform === "win32" ? ";" : ":");
+  const isNeoForge = isNeoForgeManifest(manifest);
+  const classpathEntries = buildClasspath(deduplicateLibraries(manifest.libraries ?? []));
+  if (isNeoForge) {
+    await removeInstanceClientJars(currentInstanceDir, manifest.id ?? instName);
+  } else {
+    classpathEntries.push(await ensureClientJar(currentInstanceDir, manifest.id ?? instName));
+  }
+  const assetIndexName = manifest.assetIndex?.id ?? "legacy";
+  await ensureAssetIndex(instName, assetIndexName);
+  const classpath = classpathEntries.join(classpathSeparator());
 
-  const jvmArgs = normalizeArgs(manifest.arguments?.jvm ?? []);
+  const jvmArgs = applyMemorySettings(normalizeArgs(manifest.arguments?.jvm ?? []), effectiveSettings);
   const gameArgs = normalizeArgs(manifest.arguments?.game ?? []);
 
   const replacePlaceholders = (arg: string): string => {
-    let result = arg
-      .replace("${natives_directory}", nativeDir)
-      .replace("${launcher_name}", "NMCL")
-      .replace("${launcher_version}", "0.1")
-      .replace("${classpath}", classpath)
-      .replace("${assets_root}", DIR_ASSETS)
-      .replace("${assets_index_name}", manifest.assetIndex?.id ? instName : "legacy")
-      .replace("${user_type}", "mojang")
-      .replace("${version_name}", manifest.id ?? "unknown")
-      .replace("${version_type}", manifest.type ?? "release")
-      .replace("${game_directory}", currentInstanceDir)
-      .replace("${resolution_width}", "854")
-      .replace("${resolution_height}", "480");
+    let result = arg;
+    const replacements: Record<string, string> = {
+      "${natives_directory}": nativeDir,
+      "${launcher_name}": "NMCL",
+      "${launcher_version}": "0.1",
+      "${classpath}": classpath,
+      "${classpath_separator}": classpathSeparator(),
+      "${library_directory}": DIR_LIBS,
+      "${assets_root}": DIR_ASSETS,
+      "${assets_index_name}": assetIndexName,
+      "${auth_xuid}": "0",
+      "${clientid}": "0",
+      "${user_type}": "mojang",
+      "${version_name}": manifest.id ?? "unknown",
+      "${version_type}": manifest.type ?? "release",
+      "${game_directory}": currentInstanceDir,
+      "${resolution_width}": "854",
+      "${resolution_height}": "480",
+    };
+
+    for (const [placeholder, value] of Object.entries(replacements)) {
+      result = result.replaceAll(placeholder, value);
+    }
 
     if (account) {
       result = result
-        .replace("${auth_uuid}", account.uuid)
-        .replace("${auth_access_token}", account.access_token)
-        .replace("${auth_player_name}", account.username);
+        .replaceAll("${auth_uuid}", account.uuid)
+        .replaceAll("${auth_access_token}", account.access_token)
+        .replaceAll("${auth_player_name}", account.username);
     } else {
       result = result
-        .replace("${auth_uuid}", "00000000-0000-0000-0000-000000000000")
-        .replace("${auth_access_token}", "0")
-        .replace("${auth_player_name}", "player");
+        .replaceAll("${auth_uuid}", "00000000-0000-0000-0000-000000000000")
+        .replaceAll("${auth_access_token}", "0")
+        .replaceAll("${auth_player_name}", "player");
     }
 
     return result;
@@ -210,7 +282,12 @@ export async function launch_instance({
   ];
 
   await fs.promises.writeFile(pjoin(currentInstanceDir, "launch_args.json"), JSON.stringify(finalArgs));
-  await spawnJava(currentInstanceDir, finalArgs);
+  await fs.promises.writeFile(
+    pjoin(currentInstanceDir, "launch_command.json"),
+    JSON.stringify({ java: javaExecutablePath, args: finalArgs }, null, 2),
+  );
+  onProgress(["stage", { key: "launch" }]);
+  await spawnJava(javaExecutablePath, currentInstanceDir, finalArgs);
 }
 
 async function listVanillaRaw(): Promise<VersionManifestVersion[]> {
@@ -265,7 +342,7 @@ async function fetchManifest(
   modloaderType: string | null,
   modloaderVersion: string | null,
 ): Promise<MinecraftManifest> {
-  if (vanillaVersion && modloaderType === "Fabrics" && modloaderVersion) {
+  if (vanillaVersion && modloaderType === FABRICS_MODLOADER && modloaderVersion) {
     return fetchManifestFabrics(vanillaVersion, modloaderVersion);
   }
 
@@ -280,10 +357,31 @@ async function composeManifest(
   vanillaVersion: string,
   modloaderType: string | null,
   modloaderVersion: string | null,
+  onProgress: ProgressCallback,
+  abortSignal: AbortSignal,
 ): Promise<{ readonly manifest: MinecraftManifest; readonly patches: readonly MinecraftManifest[] }> {
-  const patches = [await fetchManifest(vanillaVersion, modloaderType, modloaderVersion)];
+  const preloadedPatches = new Map<string, MinecraftManifest>();
+  let firstPatch: MinecraftManifest;
+
+  if (vanillaVersion && modloaderType === NEOFORGE_MODLOADER && modloaderVersion) {
+    const vanillaManifest = await fetchManifestVanilla(vanillaVersion);
+    preloadedPatches.set(vanillaVersion, vanillaManifest);
+    firstPatch = await ensureNeoForgeClientInstall(
+      {
+        minecraftVersion: vanillaVersion,
+        neoForgeVersion: modloaderVersion,
+        vanillaManifest,
+      },
+      onProgress,
+      abortSignal,
+    );
+  } else {
+    firstPatch = await fetchManifest(vanillaVersion, modloaderType, modloaderVersion);
+  }
+
+  const patches = [firstPatch];
   for (let inheritsFrom = patches[0].inheritsFrom; inheritsFrom; ) {
-    const current = await fetchManifest(inheritsFrom, null, null);
+    const current = preloadedPatches.get(inheritsFrom) ?? await fetchManifest(inheritsFrom, null, null);
     patches.push(current);
     inheritsFrom = current.inheritsFrom;
   }
@@ -291,6 +389,20 @@ async function composeManifest(
   let manifest: MinecraftManifest = {};
   for (let index = patches.length - 1; index >= 0; index -= 1) {
     manifest = deepMerge(manifest, patches[index]);
+  }
+
+  if (modloaderType === NEOFORGE_MODLOADER) {
+    stripNeoForgeVanillaDownloads(manifest);
+    manifest.nmcl = deepMerge(
+      isPlainObject(manifest.nmcl) ? manifest.nmcl : {},
+      {
+        modloader: {
+          type: NEOFORGE_MODLOADER,
+          version: modloaderVersion,
+          vanilla: vanillaVersion,
+        },
+      },
+    );
   }
 
   return { manifest, patches };
@@ -321,28 +433,34 @@ async function downloadResources(
   const downloadFileTracked = async (
     url: string,
     filePath: string,
-    expected: { readonly sha1?: string; readonly size?: number } = {},
+    expected: DownloadExpected = {},
   ) => {
     abortSignal.throwIfAborted();
     itemCountTotal += 1;
     update();
-    await downloadFile(url, filePath, expected, abortSignal);
+    await downloadFile(url, filePath, compactDownloadExpected(expected), abortSignal);
     itemCountFinished += 1;
     update();
   };
 
   const assetIndexUrl = manifest.assetIndex?.url;
-  const clientUrl = manifest.downloads?.client?.url;
-  if (!assetIndexUrl || !clientUrl) {
-    throw new Error("Manifest is missing required asset index or client download.");
+  const assetIndexName = manifest.assetIndex?.id ?? instName;
+  const clientDownload = manifest.downloads?.client;
+  const shouldDownloadClientJar = !isNeoForgeManifest(manifest);
+  if (!assetIndexUrl) {
+    throw new Error("Manifest is missing required asset index.");
+  }
+  if (shouldDownloadClientJar && !clientDownload?.url) {
+    throw new Error("Manifest is missing required client download.");
   }
 
-  const downloads = [
+  const downloads: Promise<unknown>[] = [
     (async () => {
-      await downloadFileTracked(assetIndexUrl, getResourceIndexPath(instName));
+      const resourceIndexPath = getResourceIndexPath(assetIndexName);
+      await downloadFileTracked(assetIndexUrl, resourceIndexPath);
 
       const assetIndex = JSON.parse(
-        await fs.promises.readFile(getResourceIndexPath(instName), "utf8"),
+        await fs.promises.readFile(resourceIndexPath, "utf8"),
       ) as {
         readonly objects: Record<string, { readonly hash: string; readonly size: number }>;
       };
@@ -356,19 +474,31 @@ async function downloadResources(
         }),
       );
     })(),
-    downloadFileTracked(clientUrl, pjoin(instanceDir, "client.jar")),
     Promise.all(
       (manifest.libraries ?? []).map(async (library) => {
+        const artifact = library.downloads?.artifact;
+        if (!artifact?.url || !artifact?.path) {
+          throw new Error(`Library is missing an artifact download: ${JSON.stringify(library)}`);
+        }
         await downloadFileTracked(
-          library.downloads.artifact.url as string,
-          pjoin(DIR_LIBS, library.downloads.artifact.path as string),
+          artifact.url as string,
+          pjoin(DIR_LIBS, artifact.path as string),
+          {
+            sha1: artifact.sha1 as string | undefined,
+            size: artifact.size as number | undefined,
+          },
         );
       }),
     ),
   ];
 
-  if (manifest.downloads?.server?.url) {
-    downloads.push(downloadFileTracked(manifest.downloads.server.url, pjoin(instanceDir, "server.jar")));
+  if (shouldDownloadClientJar && clientDownload) {
+    downloads.push(downloadFileTracked(clientDownload.url, getClientJarPath(instanceDir, instName), {
+      sha1: clientDownload.sha1,
+      size: clientDownload.size,
+    }));
+  } else {
+    downloads.push(removeInstanceClientJars(instanceDir, instName));
   }
 
   await Promise.all(downloads);
@@ -378,15 +508,104 @@ function getResourceIndexPath(instName: string): string {
   return pjoin(DIR_ASSETS_INDEX, `${instName}.json`);
 }
 
+function getClientJarPath(instanceDir: string, versionName: string): string {
+  return pjoin(instanceDir, `${versionName}.jar`);
+}
+
+async function ensureClientJar(instanceDir: string, versionName: string): Promise<string> {
+  const clientJar = getClientJarPath(instanceDir, versionName);
+  if (await isFile(clientJar)) {
+    return clientJar;
+  }
+
+  const legacyClientJar = pjoin(instanceDir, "client.jar");
+  if (clientJar !== legacyClientJar && await isFile(legacyClientJar)) {
+    await fs.promises.copyFile(legacyClientJar, clientJar);
+    return clientJar;
+  }
+
+  return clientJar;
+}
+
+async function removeInstanceClientJars(instanceDir: string, versionName: string): Promise<void> {
+  await Promise.all(
+    [...new Set([pjoin(instanceDir, "client.jar"), getClientJarPath(instanceDir, versionName)])]
+      .map((filePath) => fs.promises.rm(filePath, { force: true })),
+  );
+}
+
+async function ensureAssetIndex(instName: string, assetIndexName: string): Promise<void> {
+  const assetIndexPath = getResourceIndexPath(assetIndexName);
+  if (await isFile(assetIndexPath)) {
+    return;
+  }
+
+  const legacyAssetIndexPath = getResourceIndexPath(instName);
+  if (assetIndexPath !== legacyAssetIndexPath && await isFile(legacyAssetIndexPath)) {
+    await fs.promises.copyFile(legacyAssetIndexPath, assetIndexPath);
+  }
+}
+
+function compactDownloadExpected(expected: DownloadExpected): DownloadExpected {
+  const result: { sha1?: string; size?: number } = {};
+  if (typeof expected.sha1 === "string") {
+    result.sha1 = expected.sha1;
+  }
+  if (typeof expected.size === "number") {
+    result.size = expected.size;
+  }
+  return result;
+}
+
 function buildClasspath(libraries: readonly Record<string, any>[]): string[] {
   return libraries
     .filter((library) => library.name)
-    .map((library) => {
-      const [group, name, version] = String(library.name).split(":");
-      const jarName = `${name}-${version}.jar`;
-      const groupPath = group.replace(/\./g, "/");
-      return pjoin(DIR_LIBS, groupPath, name, version, jarName);
-    });
+    .map(resolveLibraryPath);
+}
+
+function isNeoForgeManifest(manifest: MinecraftManifest): boolean {
+  const metadata = manifest.nmcl;
+  if (
+    isPlainObject(metadata) &&
+    isPlainObject(metadata.modloader) &&
+    metadata.modloader.type === NEOFORGE_MODLOADER
+  ) {
+    return true;
+  }
+
+  const gameArgs = flattenManifestArguments(manifest.arguments?.game);
+  return gameArgs.includes("--fml.neoForgeVersion") || gameArgs.includes("forgeclient");
+}
+
+function stripNeoForgeVanillaDownloads(manifest: MinecraftManifest): void {
+  if (!isPlainObject(manifest.downloads)) {
+    return;
+  }
+
+  const downloads: Record<string, any> = { ...manifest.downloads };
+  delete downloads.client;
+  delete downloads.client_mappings;
+  delete downloads.server;
+  delete downloads.server_mappings;
+  if (Object.keys(downloads).length === 0) {
+    delete manifest.downloads;
+    return;
+  }
+
+  manifest.downloads = downloads;
+}
+
+function flattenManifestArguments(value: unknown): string[] {
+  if (typeof value === "string") {
+    return [value];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => flattenManifestArguments(item));
+  }
+  if (isPlainObject(value) && "value" in value) {
+    return flattenManifestArguments(value.value);
+  }
+  return [];
 }
 
 async function unpackNatives(manifest: MinecraftManifest, nativeDir: string): Promise<void> {
@@ -435,17 +654,79 @@ function normalizeArgs(args: readonly (string | readonly string[])[]): string[] 
   });
 }
 
+function applyMemorySettings(
+  jvmArgs: readonly string[],
+  settings: EffectiveInstanceSettings,
+): string[] {
+  let result = [...jvmArgs];
+
+  if (settings.minMemoryMb !== null) {
+    result = result.filter((arg) => !isMinMemoryArg(arg));
+    result.push(`-Xms${settings.minMemoryMb}M`);
+  }
+
+  if (settings.maxMemoryMb !== null) {
+    result = result.filter((arg) => !isMaxMemoryArg(arg));
+    result.push(`-Xmx${settings.maxMemoryMb}M`);
+  }
+
+  return result;
+}
+
+function isMinMemoryArg(arg: string): boolean {
+  return /^-Xms/i.test(arg);
+}
+
+function isMaxMemoryArg(arg: string): boolean {
+  return /^-Xmx/i.test(arg);
+}
+
 function deduplicateLibraries(libraries: readonly Record<string, any>[]): Record<string, any>[] {
   const map = new Map<string, Record<string, any>>();
   for (const library of libraries) {
-    const [group, name] = String(library.name).split(":");
-    map.set(`${group}:${name}`, library);
+    map.set(libraryIdentity(library), library);
   }
   return [...map.values()];
 }
 
-async function spawnJava(currentInstanceDir: string, finalArgs: readonly string[]): Promise<void> {
-  const javaProcess = spawn("java", [...finalArgs], {
+function resolveLibraryPath(library: Record<string, any>): string {
+  const artifactPath = library.downloads?.artifact?.path;
+  if (typeof artifactPath === "string") {
+    return pjoin(DIR_LIBS, artifactPath);
+  }
+
+  const [group, name, version, classifier] = String(library.name).split(":");
+  const jarName = `${name}-${version}${classifier ? `-${classifier}` : ""}.jar`;
+  const groupPath = group.replace(/\./g, "/");
+  return pjoin(DIR_LIBS, groupPath, name, version, jarName);
+}
+
+function libraryIdentity(library: Record<string, any>): string {
+  const artifactPath = library.downloads?.artifact?.path;
+  return typeof artifactPath === "string" ? artifactPath : String(library.name);
+}
+
+function classpathSeparator(): string {
+  return process.platform === "win32" ? ";" : ":";
+}
+
+async function isFile(filePath: string): Promise<boolean> {
+  try {
+    return (await fs.promises.stat(filePath)).isFile();
+  } catch (error) {
+    if (isNodeError(error) && error.code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function spawnJava(
+  javaExecutablePath: string,
+  currentInstanceDir: string,
+  finalArgs: readonly string[],
+): Promise<void> {
+  const javaProcess = spawn(javaExecutablePath, [...finalArgs], {
     cwd: currentInstanceDir,
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -497,6 +778,10 @@ function writeLaunchLog(logFile: string, logs: readonly Record<string, unknown>[
   } catch (error) {
     console.error(`Failed to write log file: ${error instanceof Error ? error.message : String(error)}`);
   }
+}
+
+function isNodeError(error: unknown): error is NodeJS.ErrnoException {
+  return error instanceof Error && "code" in error;
 }
 
 function isPlainObject(value: unknown): value is Record<string, any> {

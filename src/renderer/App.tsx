@@ -1,11 +1,46 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import {
+  localeOptions,
+  useI18n,
+  type LocaleId,
+  type MessageKey,
+  type MessageValues,
+  type Translate,
+} from "./i18n";
 
 type SelectionOptions = Awaited<ReturnType<typeof globalThis.api.list_vanilla>>;
 type Accounts = Awaited<ReturnType<typeof globalThis.api.get_accounts>>;
 type Account = Accounts[string];
+type JavaRuntime = Awaited<ReturnType<typeof globalThis.api.list_java_runtimes>>[number];
+type JavaRequirement = Awaited<ReturnType<typeof globalThis.api.get_instance_java_requirement>>;
+type LauncherSettings = Awaited<ReturnType<typeof globalThis.api.get_launcher_settings>>;
+type InstanceSettingsProfile = Awaited<ReturnType<typeof globalThis.api.get_instance_settings>>;
+type EffectiveInstanceSettings = Awaited<ReturnType<typeof globalThis.api.get_effective_instance_settings>>;
+type StageProgressMessage = readonly [
+  "stage",
+  {
+    readonly key: "java" | "resources" | "launch" | "javaRuntime" | "neoforgeInstaller";
+    readonly values?: Readonly<Record<string, string | number>>;
+  },
+];
+type CountProgressMessage = readonly ["counts", readonly [finished: number, total: number]];
+type ProgressMessage = StageProgressMessage | CountProgressMessage;
+type ProgressStageKey = "preparing" | StageProgressMessage[1]["key"];
+type NotificationMessage =
+  | { readonly type: "raw"; readonly text: string }
+  | { readonly type: "translated"; readonly key: MessageKey; readonly values?: MessageValues }
+  | {
+      readonly type: "progress";
+      readonly prefixKey: MessageKey;
+      readonly prefixValues?: MessageValues;
+      readonly stageKey: ProgressStageKey;
+      readonly stageValues?: MessageValues;
+      readonly counts?: readonly [finished: number, total: number];
+    };
 type Notification = {
   readonly id: number;
-  readonly message: string;
+  readonly message: NotificationMessage;
   readonly closable?: boolean;
 };
 
@@ -13,14 +48,18 @@ type View =
   | { readonly name: "welcome" }
   | { readonly name: "create" }
   | { readonly name: "accounts" }
+  | { readonly name: "java" }
+  | { readonly name: "settings" }
   | { readonly name: "instance"; readonly instance: string };
 
 const noneModloader = "None";
 const fabricsModloader = "Fabrics";
+const neoForgeModloader = "NeoForge";
 const modloaderOptions: SelectionOptions = {
   candidates: [
     { id: noneModloader, type: "" },
     { id: fabricsModloader, type: "" },
+    { id: neoForgeModloader, type: "" },
   ],
   filter_options: [],
   initial_filter_options: [],
@@ -29,6 +68,7 @@ const modloaderOptions: SelectionOptions = {
 let nextNotificationId = 1;
 
 export function App() {
+  const { t } = useI18n();
   const [apiReady, setApiReady] = useState(hasGeneratedApi);
   const [instances, setInstances] = useState<string[]>([]);
   const [accounts, setAccounts] = useState<Accounts>({});
@@ -38,7 +78,7 @@ export function App() {
   const accountWatcherAbort = useRef<(() => void) | null>(null);
   const resizing = useRef(false);
 
-  const addNotification = useCallback((message: string, closable = false): number => {
+  const addNotification = useCallback((message: NotificationMessage, closable = false): number => {
     const id = nextNotificationId++;
     setNotifications((current) => [...current, { id, message, closable }]);
     return id;
@@ -62,7 +102,7 @@ export function App() {
     }
 
     void globalThis.api.list_instance().then(setInstances).catch((error: unknown) => {
-      addNotification(formatError(error), true);
+      addNotification(rawMessage(formatError(error)), true);
     });
   }, [addNotification]);
 
@@ -72,7 +112,7 @@ export function App() {
     }
 
     void globalThis.api.get_accounts().then(setAccounts).catch((error: unknown) => {
-      addNotification(formatError(error), true);
+      addNotification(rawMessage(formatError(error)), true);
     });
   }, [addNotification]);
 
@@ -133,7 +173,7 @@ export function App() {
 
   const content = (() => {
     if (!apiReady) {
-      return <EmptyPanel title="NMCL" detail="Electron preload is not connected." />;
+      return <EmptyPanel title="NMCL" detail={t("app.preloadDisconnected")} />;
     }
 
     if (view.name === "create") {
@@ -156,39 +196,58 @@ export function App() {
       );
     }
 
+    if (view.name === "java") {
+      return (
+        <JavaPage
+          addNotification={addNotification}
+          updateNotification={updateNotification}
+        />
+      );
+    }
+
+    if (view.name === "settings") {
+      return (
+        <SettingsPage
+          accounts={accounts}
+          addNotification={addNotification}
+        />
+      );
+    }
+
     if (view.name === "instance") {
       return (
         <InstanceDetail
           accounts={accounts}
           addNotification={addNotification}
+          updateNotification={updateNotification}
           instance={view.instance}
         />
       );
     }
 
-    return <EmptyPanel title="Minecraft Launcher" detail={`${instances.length} instance(s)`} />;
+    return <EmptyPanel title={t("app.title")} detail={t("app.instanceCount", { count: instances.length })} />;
   })();
 
   return (
     <main className="app-root">
       <aside className="sidebar" style={{ width: sidebarWidth }}>
         <header className="sidebar-header">
-          <h1>Minecraft Launcher</h1>
+          <h1>{t("app.title")}</h1>
           <div className={apiReady ? "connection ready" : "connection"} />
         </header>
 
         <div className="sidebar-actions">
           <button disabled={!apiReady} onClick={() => setView({ name: "create" })}>
-            New Instance
+            {t("nav.newInstance")}
           </button>
           <button disabled={!apiReady} onClick={refreshInstances}>
-            Refresh Instances
+            {t("nav.refreshInstances")}
           </button>
         </div>
 
-        <div className="nav-label">Instances</div>
+        <div className="nav-label">{t("nav.instances")}</div>
         <nav className="instance-list">
-          {instances.length === 0 && <div className="nav-empty">No instances</div>}
+          {instances.length === 0 && <div className="nav-empty">{t("nav.noInstances")}</div>}
           {instances.map((instance) => (
             <button
               className={view.name === "instance" && view.instance === instance ? "selected" : ""}
@@ -202,9 +261,28 @@ export function App() {
         </nav>
 
         <div className="sidebar-footer">
-          <button disabled={!apiReady} onClick={() => setView({ name: "accounts" })}>
-            Accounts
+          <button
+            className={view.name === "java" ? "selected" : ""}
+            disabled={!apiReady}
+            onClick={() => setView({ name: "java" })}
+          >
+            {t("nav.java")}
           </button>
+          <button
+            className={view.name === "accounts" ? "selected" : ""}
+            disabled={!apiReady}
+            onClick={() => setView({ name: "accounts" })}
+          >
+            {t("nav.accounts")}
+          </button>
+          <button
+            className={view.name === "settings" ? "selected" : ""}
+            disabled={!apiReady}
+            onClick={() => setView({ name: "settings" })}
+          >
+            {t("nav.settings")}
+          </button>
+          <LanguageSelector />
         </div>
       </aside>
 
@@ -221,9 +299,9 @@ export function App() {
       <div className="notification-stack">
         {notifications.map((notification) => (
           <div className="notification" key={notification.id}>
-            <span>{notification.message}</span>
+            <span>{formatNotificationMessage(notification.message, t)}</span>
             {notification.closable && (
-              <button onClick={() => removeNotification(notification.id)}>Close</button>
+              <button onClick={() => removeNotification(notification.id)}>{t("common.close")}</button>
             )}
           </div>
         ))}
@@ -237,10 +315,11 @@ function InstanceCreation({
   updateNotification,
   refreshInstances,
 }: {
-  readonly addNotification: (message: string, closable?: boolean) => number;
+  readonly addNotification: (message: NotificationMessage, closable?: boolean) => number;
   readonly updateNotification: (id: number, patch: Partial<Omit<Notification, "id">>) => void;
   readonly refreshInstances: () => void;
 }) {
+  const { t } = useI18n();
   const [instanceName, setInstanceName] = useState("");
   const [vanillaOptions, setVanillaOptions] = useState<SelectionOptions | null>(null);
   const [vanilla, setVanilla] = useState<string | null>(null);
@@ -251,29 +330,42 @@ function InstanceCreation({
 
   useEffect(() => {
     void globalThis.api.list_vanilla().then(setVanillaOptions).catch((error: unknown) => {
-      addNotification(formatError(error), true);
+      addNotification(rawMessage(formatError(error)), true);
     });
   }, [addNotification]);
 
   useEffect(() => {
     let cancelled = false;
 
-    if (modloaderType !== fabricsModloader || !vanilla) {
+    if (!vanilla) {
       setModloaderOptionsForVersion(null);
       setModloaderVersion(null);
       return undefined;
     }
 
-    void globalThis.api
-      .list_fabrics({ vanilla })
+    const loadOptions =
+      modloaderType === fabricsModloader
+        ? globalThis.api.list_fabrics
+        : modloaderType === neoForgeModloader
+          ? globalThis.api.list_neoforge
+          : null;
+
+    if (!loadOptions) {
+      setModloaderOptionsForVersion(null);
+      setModloaderVersion(null);
+      return undefined;
+    }
+
+    void loadOptions({ vanilla })
       .then((options) => {
         if (!cancelled) {
           setModloaderOptionsForVersion(options);
+          setModloaderVersion(null);
         }
       })
       .catch((error: unknown) => {
         if (!cancelled) {
-          addNotification(formatError(error), true);
+          addNotification(rawMessage(formatError(error)), true);
         }
       });
 
@@ -295,7 +387,8 @@ function InstanceCreation({
       return;
     }
 
-    const notificationId = addNotification("Downloading 0/0");
+    const notificationId = addNotification(progressMessage("create.progressPrefix"));
+    const updateProgress = makeProgressUpdater(updateNotification, notificationId, "create.progressPrefix");
     const version =
       modloaderType === noneModloader
         ? ([vanilla, null, null] as const)
@@ -306,27 +399,21 @@ function InstanceCreation({
         inst_name: sanitizedInstanceName,
         version,
       },
-      ([type, content]) => {
-        if (type === "counts") {
-          updateNotification(notificationId, {
-            message: `Downloading ${content[0]}/${content[1]}`,
-          });
-        }
-      },
+      updateProgress,
     );
 
     setActiveCreate(call);
     void call.promise
       .then(() => {
         updateNotification(notificationId, {
-          message: "Done",
+          message: translatedMessage("common.done"),
           closable: true,
         });
         refreshInstances();
       })
       .catch((error: unknown) => {
         updateNotification(notificationId, {
-          message: `Instance creation failed. ${formatError(error)}`,
+          message: translatedMessage("create.failed", { error: formatError(error) }),
           closable: true,
         });
       })
@@ -336,37 +423,37 @@ function InstanceCreation({
   return (
     <div className="page">
       <header className="page-header">
-        <h2>Instance Creation</h2>
+        <h2>{t("create.title")}</h2>
         <div className="create-actions">
           <input
-            placeholder="New instance name"
+            placeholder={t("create.namePlaceholder")}
             value={instanceName}
             onChange={({ target }) => setInstanceName(target.value.replace(/[<>:"/\\|?*]/g, ""))}
           />
           <button disabled={!canCreate} onClick={create}>
-            Create Instance
+            {t("create.submit")}
           </button>
           <button disabled={!activeCreate} onClick={() => activeCreate?.abort()}>
-            Abort
+            {t("common.abort")}
           </button>
         </div>
       </header>
 
       <div className="selection-grid">
         <SelectionPanel
-          title="Minecraft Version"
+          title={t("selection.minecraftVersion")}
           onSelect={setVanilla}
           options={vanillaOptions}
           selected={vanilla}
         />
         <SelectionPanel
-          title="Mod Loader"
+          title={t("selection.modLoader")}
           onSelect={setModloaderType}
           options={modloaderOptions}
           selected={modloaderType}
         />
         <SelectionPanel
-          title="Mod Loader Version"
+          title={t("selection.modLoaderVersion")}
           onSelect={setModloaderVersion}
           options={modloaderOptionsForVersion}
           selected={modloaderVersion}
@@ -379,42 +466,137 @@ function InstanceCreation({
 function InstanceDetail({
   accounts,
   addNotification,
+  updateNotification,
   instance,
 }: {
   readonly accounts: Accounts;
-  readonly addNotification: (message: string, closable?: boolean) => number;
+  readonly addNotification: (message: NotificationMessage, closable?: boolean) => number;
+  readonly updateNotification: (id: number, patch: Partial<Omit<Notification, "id">>) => void;
   readonly instance: string;
 }) {
-  const accountEntries = useMemo(() => Object.entries(accounts), [accounts]);
-  const [selectedAccount, setSelectedAccount] = useState<string | null>(null);
+  const { t } = useI18n();
+  const [javaRequirement, setJavaRequirement] = useState<JavaRequirement | null>(null);
+  const [instanceSettings, setInstanceSettings] = useState<InstanceSettingsProfile | null>(null);
+  const [effectiveSettings, setEffectiveSettings] = useState<EffectiveInstanceSettings | null>(null);
+  const [activeLaunch, setActiveLaunch] = useState<ReturnType<typeof globalThis.apiAbortable.launch_instance> | null>(null);
 
   useEffect(() => {
-    if (!selectedAccount && accountEntries.length > 0) {
-      setSelectedAccount(accountEntries[0][0]);
-    }
-  }, [accountEntries, selectedAccount]);
+    let cancelled = false;
+    setJavaRequirement(null);
+    setInstanceSettings(null);
+    setEffectiveSettings(null);
+
+    void Promise.all([
+      globalThis.api.get_instance_java_requirement({ inst_name: instance }),
+      globalThis.api.get_instance_settings({ inst_name: instance }),
+      globalThis.api.get_effective_instance_settings({ inst_name: instance }),
+    ])
+      .then(([requirement, settings, effective]) => {
+        if (!cancelled) {
+          setJavaRequirement(requirement);
+          setInstanceSettings(settings);
+          setEffectiveSettings(effective);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          addNotification(rawMessage(formatError(error)), true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [addNotification, instance]);
+
+  const saveInstanceSettings = (profile: InstanceSettingsProfile) => {
+    void globalThis.api
+      .update_instance_settings({ inst_name: instance, patch: profile })
+      .then((settings) => {
+        setInstanceSettings(settings);
+        return globalThis.api.get_effective_instance_settings({ inst_name: instance });
+      })
+      .then(setEffectiveSettings)
+      .catch((error: unknown) => addNotification(rawMessage(formatError(error)), true));
+  };
 
   const launch = () => {
-    void globalThis.api
-      .launch_instance({
-        inst_name: instance,
-        selected_account: selectedAccount,
+    if (activeLaunch) {
+      return;
+    }
+
+    const notificationId = addNotification(progressMessage("instance.launchingPrefix", { instance }));
+    const updateProgress = makeProgressUpdater(
+      updateNotification,
+      notificationId,
+      "instance.launchingPrefix",
+      { instance },
+    );
+    const call = globalThis.apiAbortable.launch_instance(
+      { inst_name: instance },
+      updateProgress,
+    );
+
+    setActiveLaunch(call);
+    void call.promise
+      .then(() => {
+        updateNotification(notificationId, {
+          message: translatedMessage("instance.launched", { instance }),
+          closable: true,
+        });
       })
-      .then(() => addNotification(`Launching ${instance}`, true))
-      .catch((error: unknown) => addNotification(formatError(error), true));
+      .catch((error: unknown) => {
+        updateNotification(notificationId, {
+          message: translatedMessage("instance.launchFailed", { error: formatError(error) }),
+          closable: true,
+        });
+      })
+      .finally(() => setActiveLaunch(null));
   };
 
   return (
     <div className="page">
       <header className="page-header">
         <h2>{instance}</h2>
-        <button onClick={launch}>Launch</button>
+        <div className="inline-actions">
+          <button disabled={activeLaunch !== null} onClick={launch}>
+            {t("instance.launch")}
+          </button>
+          <button disabled={!activeLaunch} onClick={() => activeLaunch?.abort()}>
+            {t("common.abort")}
+          </button>
+        </div>
       </header>
-      <AccountsList
-        accounts={accounts}
-        onSelect={setSelectedAccount}
-        selectedAccount={selectedAccount}
-      />
+      <section className="detail-panel">
+        <h3>{t("instance.java")}</h3>
+        {javaRequirement ? (
+          <div className="detail-grid">
+            <span>{t("instance.component")}</span>
+            <strong>{javaRequirement.component}</strong>
+            <span>{t("instance.major")}</span>
+            <strong>{javaRequirement.majorVersion}</strong>
+            <span>{t("instance.fallback")}</span>
+            <strong>{javaRequirement.fallback ? t("common.yes") : t("common.no")}</strong>
+            <span>{t("settings.effectiveJavaPath")}</span>
+            <strong>{effectiveSettings?.javaPath ?? t("settings.managedJava")}</strong>
+            <span>{t("settings.effectiveMemory")}</span>
+            <strong>{formatEffectiveMemory(effectiveSettings, t)}</strong>
+            <span>{t("settings.effectiveAccount")}</span>
+            <strong>{formatEffectiveAccount(effectiveSettings, accounts, t)}</strong>
+          </div>
+        ) : (
+          <div className="empty-state">{t("instance.loadingJavaRequirement")}</div>
+        )}
+      </section>
+      {instanceSettings && (
+        <ProfileEditor
+          accounts={accounts}
+          inheritMode
+          onSave={saveInstanceSettings}
+          profile={instanceSettings}
+          title={t("settings.instanceOverrides")}
+        />
+      )}
     </div>
   );
 }
@@ -425,33 +607,368 @@ function AccountsPage({
   refreshAccounts,
 }: {
   readonly accounts: Accounts;
-  readonly addNotification: (message: string, closable?: boolean) => number;
+  readonly addNotification: (message: NotificationMessage, closable?: boolean) => number;
   readonly refreshAccounts: () => void;
 }) {
+  const { t } = useI18n();
   const remove = (id: string) => {
     void globalThis.api
       .remove_account({ id })
       .then(refreshAccounts)
-      .catch((error: unknown) => addNotification(formatError(error), true));
+      .catch((error: unknown) => addNotification(rawMessage(formatError(error)), true));
   };
 
   const openAuth = () => {
     void globalThis.api
       .open_auth_webpage()
-      .catch((error: unknown) => addNotification(formatError(error), true));
+      .catch((error: unknown) => addNotification(rawMessage(formatError(error)), true));
   };
 
   return (
     <div className="page">
       <header className="page-header">
-        <h2>Manage Accounts</h2>
+        <h2>{t("accounts.title")}</h2>
         <div className="inline-actions">
-          <button onClick={openAuth}>Add</button>
-          <button onClick={refreshAccounts}>Refresh</button>
+          <button onClick={openAuth}>{t("common.add")}</button>
+          <button onClick={refreshAccounts}>{t("common.refresh")}</button>
         </div>
       </header>
       <AccountsList accounts={accounts} onRemove={remove} />
     </div>
+  );
+}
+
+function SettingsPage({
+  accounts,
+  addNotification,
+}: {
+  readonly accounts: Accounts;
+  readonly addNotification: (message: NotificationMessage, closable?: boolean) => number;
+}) {
+  const { locale, setLocale, t } = useI18n();
+  const [settings, setSettings] = useState<LauncherSettings | null>(null);
+  const [mirrorMode, setMirrorMode] = useState<"official" | "custom">("official");
+  const [customBaseUrl, setCustomBaseUrl] = useState("");
+
+  const refresh = useCallback(() => {
+    void globalThis.api
+      .get_launcher_settings()
+      .then((nextSettings) => {
+        setSettings(nextSettings);
+        setMirrorMode(nextSettings.downloadMirror.mode);
+        setCustomBaseUrl(nextSettings.downloadMirror.customBaseUrl ?? "");
+      })
+      .catch((error: unknown) => addNotification(rawMessage(formatError(error)), true));
+  }, [addNotification]);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  const saveMirror = () => {
+    void globalThis.api
+      .update_launcher_settings({
+        patch: {
+          downloadMirror: {
+            mode: mirrorMode,
+            customBaseUrl,
+          },
+        },
+      })
+      .then((nextSettings) => {
+        setSettings(nextSettings);
+        setMirrorMode(nextSettings.downloadMirror.mode);
+        setCustomBaseUrl(nextSettings.downloadMirror.customBaseUrl ?? "");
+      })
+      .catch((error: unknown) => addNotification(rawMessage(formatError(error)), true));
+  };
+
+  const saveDefaultProfile = (profile: InstanceSettingsProfile) => {
+    void globalThis.api
+      .update_launcher_settings({ patch: { defaultInstance: profile } })
+      .then(setSettings)
+      .catch((error: unknown) => addNotification(rawMessage(formatError(error)), true));
+  };
+
+  return (
+    <div className="page">
+      <header className="page-header">
+        <h2>{t("settings.title")}</h2>
+        <button onClick={refresh}>{t("common.refresh")}</button>
+      </header>
+
+      <section className="settings-section">
+        <h3>{t("settings.launcher")}</h3>
+        <div className="settings-grid">
+          <label>
+            <span>{t("language.label")}</span>
+            <select value={locale} onChange={({ target }) => setLocale(target.value as LocaleId)}>
+              {localeOptions.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {t(option.labelKey)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>{t("settings.mirrorMode")}</span>
+            <select
+              value={mirrorMode}
+              onChange={({ target }) => setMirrorMode(target.value === "custom" ? "custom" : "official")}
+            >
+              <option value="official">{t("settings.mirror.official")}</option>
+              <option value="custom">{t("settings.mirror.custom")}</option>
+            </select>
+          </label>
+          <label>
+            <span>{t("settings.customMirrorBaseUrl")}</span>
+            <input
+              disabled={mirrorMode !== "custom"}
+              onChange={({ target }) => setCustomBaseUrl(target.value)}
+              placeholder={t("settings.customMirrorPlaceholder")}
+              value={customBaseUrl}
+            />
+          </label>
+        </div>
+        <div className="inline-actions">
+          <button disabled={!settings} onClick={saveMirror}>{t("settings.saveMirror")}</button>
+        </div>
+      </section>
+
+      {settings ? (
+        <ProfileEditor
+          accounts={accounts}
+          onSave={saveDefaultProfile}
+          profile={settings.defaultInstance}
+          title={t("settings.defaultProfile")}
+        />
+      ) : (
+        <div className="empty-state">{t("settings.loading")}</div>
+      )}
+    </div>
+  );
+}
+
+function JavaPage({
+  addNotification,
+  updateNotification,
+}: {
+  readonly addNotification: (message: NotificationMessage, closable?: boolean) => number;
+  readonly updateNotification: (id: number, patch: Partial<Omit<Notification, "id">>) => void;
+}) {
+  const { t } = useI18n();
+  const [runtimes, setRuntimes] = useState<JavaRuntime[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [activeInstall, setActiveInstall] = useState<{
+    readonly component: string;
+    readonly call: ReturnType<typeof globalThis.apiAbortable.ensure_java_runtime>;
+  } | null>(null);
+
+  const refresh = useCallback(() => {
+    setLoading(true);
+    void globalThis.api
+      .list_java_runtimes()
+      .then(setRuntimes)
+      .catch((error: unknown) => addNotification(rawMessage(formatError(error)), true))
+      .finally(() => setLoading(false));
+  }, [addNotification]);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  const install = (runtime: JavaRuntime) => {
+    if (activeInstall) {
+      return;
+    }
+
+    const prefixValues = { component: runtime.component };
+    const notificationId = addNotification(progressMessage("java.installingPrefix", prefixValues));
+    const updateProgress = makeProgressUpdater(
+      updateNotification,
+      notificationId,
+      "java.installingPrefix",
+      prefixValues,
+    );
+    const call = globalThis.apiAbortable.ensure_java_runtime(
+      {
+        component: runtime.component,
+        majorVersion: runtime.majorVersion,
+      },
+      updateProgress,
+    );
+
+    setActiveInstall({ component: runtime.component, call });
+    void call.promise
+      .then(() => {
+        updateNotification(notificationId, {
+          message: translatedMessage("java.installedRuntime", { component: runtime.component }),
+          closable: true,
+        });
+        refresh();
+      })
+      .catch((error: unknown) => {
+        updateNotification(notificationId, {
+          message: translatedMessage("java.installFailed", { error: formatError(error) }),
+          closable: true,
+        });
+      })
+      .finally(() => {
+        setActiveInstall((current) => (current?.call.callId === call.callId ? null : current));
+      });
+  };
+
+  const remove = (runtime: JavaRuntime) => {
+    if (activeInstall) {
+      return;
+    }
+
+    void globalThis.api
+      .delete_java_runtime({ component: runtime.component })
+      .then(refresh)
+      .catch((error: unknown) => addNotification(rawMessage(formatError(error)), true));
+  };
+
+  return (
+    <div className="page">
+      <header className="page-header">
+        <h2>{t("java.title")}</h2>
+        <div className="inline-actions">
+          <button disabled={loading} onClick={refresh}>
+            {t("common.refresh")}
+          </button>
+          <button disabled={!activeInstall} onClick={() => activeInstall?.call.abort()}>
+            {t("common.abort")}
+          </button>
+        </div>
+      </header>
+
+      <div className="runtime-list">
+        {runtimes.length === 0 && (
+          <div className="empty-state">
+            {loading ? t("java.loadingRuntimes") : t("java.noRuntimes")}
+          </div>
+        )}
+        {runtimes.map((runtime) => {
+          const busy = activeInstall !== null;
+          const installing = activeInstall?.component === runtime.component;
+          return (
+            <div className="runtime-row" key={runtime.component}>
+              <div className="runtime-main">
+                <strong>{runtime.component}</strong>
+                <span>
+                  {t("java.runtimeVersion", {
+                    major: runtime.majorVersion ?? "?",
+                    version: runtime.versionName ?? t("common.unknown"),
+                  })}
+                </span>
+                <code>{runtime.executablePath}</code>
+              </div>
+              <span className={runtime.installed ? "runtime-status installed" : "runtime-status"}>
+                {installing
+                  ? t("java.status.installing")
+                  : runtime.installed
+                    ? t("java.status.installed")
+                    : t("java.status.missing")}
+              </span>
+              <div className="inline-actions">
+                <button disabled={busy} onClick={() => install(runtime)}>
+                  {t("java.installRepair")}
+                </button>
+                <button disabled={busy || !runtime.installed} onClick={() => remove(runtime)}>
+                  {t("common.delete")}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+type ProfileDraft = {
+  readonly javaPath: string;
+  readonly minMemoryMb: string;
+  readonly maxMemoryMb: string;
+  readonly selectedAccountId: string;
+};
+
+function ProfileEditor({
+  accounts,
+  inheritMode = false,
+  onSave,
+  profile,
+  title,
+}: {
+  readonly accounts: Accounts;
+  readonly inheritMode?: boolean;
+  readonly onSave: (profile: InstanceSettingsProfile) => void;
+  readonly profile: InstanceSettingsProfile;
+  readonly title: string;
+}) {
+  const { t } = useI18n();
+  const [draft, setDraft] = useState<ProfileDraft>(() => profileToDraft(profile));
+
+  useEffect(() => {
+    setDraft(profileToDraft(profile));
+  }, [profile]);
+
+  const updateDraft = (patch: Partial<ProfileDraft>) => {
+    setDraft((current) => ({ ...current, ...patch }));
+  };
+
+  return (
+    <section className="settings-section">
+      <h3>{title}</h3>
+      <div className="settings-grid">
+        <label>
+          <span>{t("settings.javaPath")}</span>
+          <input
+            onChange={({ target }) => updateDraft({ javaPath: target.value })}
+            placeholder={inheritMode ? t("settings.useDefault") : t("settings.managedJava")}
+            value={draft.javaPath}
+          />
+        </label>
+        <label>
+          <span>{t("settings.minMemoryMb")}</span>
+          <input
+            min="1"
+            onChange={({ target }) => updateDraft({ minMemoryMb: target.value })}
+            placeholder={inheritMode ? t("settings.useDefault") : t("settings.minecraftDefault")}
+            type="number"
+            value={draft.minMemoryMb}
+          />
+        </label>
+        <label>
+          <span>{t("settings.maxMemoryMb")}</span>
+          <input
+            min="1"
+            onChange={({ target }) => updateDraft({ maxMemoryMb: target.value })}
+            placeholder={inheritMode ? t("settings.useDefault") : t("settings.minecraftDefault")}
+            type="number"
+            value={draft.maxMemoryMb}
+          />
+        </label>
+        <label>
+          <span>{t("settings.selectedAccount")}</span>
+          <select
+            onChange={({ target }) => updateDraft({ selectedAccountId: target.value })}
+            value={draft.selectedAccountId}
+          >
+            <option value="">{inheritMode ? t("settings.useDefault") : t("settings.noAccount")}</option>
+            {Object.entries(accounts).map(([id, account]) => (
+              <option key={id} value={id}>
+                {account.minecraft.username}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="inline-actions">
+        <button onClick={() => onSave(draftToProfile(draft))}>{t("settings.saveProfile")}</button>
+      </div>
+    </section>
   );
 }
 
@@ -466,10 +983,11 @@ function AccountsList({
   readonly onSelect?: (id: string) => void;
   readonly selectedAccount?: string | null;
 }) {
+  const { t } = useI18n();
   const entries = Object.entries(accounts);
 
   if (entries.length === 0) {
-    return <div className="empty-state">No accounts</div>;
+    return <div className="empty-state">{t("accounts.noAccounts")}</div>;
   }
 
   return (
@@ -486,7 +1004,7 @@ function AccountsList({
           ) : (
             <strong>{account.minecraft.username}</strong>
           )}
-          {onRemove && <button onClick={() => onRemove(id)}>Remove</button>}
+          {onRemove && <button onClick={() => onRemove(id)}>{t("common.remove")}</button>}
         </div>
       ))}
     </div>
@@ -504,6 +1022,7 @@ function SelectionPanel({
   readonly selected: string | null;
   readonly title: string;
 }) {
+  const { optionLabel, t } = useI18n();
   const [selectedFilters, setSelectedFilters] = useState<string[]>([]);
 
   useEffect(() => {
@@ -520,11 +1039,11 @@ function SelectionPanel({
     <section className="selection-panel">
       <header>
         <h3>{title}</h3>
-        <span>Selected {selected ?? "None"}</span>
+        <span>{t("selection.selected", { value: selected ? optionLabel(selected) : t("common.none") })}</span>
       </header>
       {options && options.filter_options.length > 0 && (
         <div className="filter-row">
-          <span>Filters:</span>
+          <span>{t("selection.filters")}</span>
           {options.filter_options.map((filter) => (
             <button
               className={selectedFilters.includes(filter) ? "selected" : ""}
@@ -537,7 +1056,7 @@ function SelectionPanel({
                 )
               }
             >
-              {filter}
+              {optionLabel(filter)}
             </button>
           ))}
         </div>
@@ -549,11 +1068,187 @@ function SelectionPanel({
             key={candidate.id}
             onClick={() => onSelect(candidate.id)}
           >
-            {candidate.id}
+            {optionLabel(candidate.id)}
           </button>
         ))}
       </div>
     </section>
+  );
+}
+
+function profileToDraft(profile: InstanceSettingsProfile): ProfileDraft {
+  return {
+    javaPath: profile.javaPath ?? "",
+    minMemoryMb: profile.minMemoryMb === null ? "" : String(profile.minMemoryMb),
+    maxMemoryMb: profile.maxMemoryMb === null ? "" : String(profile.maxMemoryMb),
+    selectedAccountId: profile.selectedAccountId ?? "",
+  };
+}
+
+function draftToProfile(draft: ProfileDraft): InstanceSettingsProfile {
+  return {
+    javaPath: emptyToNull(draft.javaPath),
+    minMemoryMb: emptyToNumberOrNull(draft.minMemoryMb),
+    maxMemoryMb: emptyToNumberOrNull(draft.maxMemoryMb),
+    selectedAccountId: emptyToNull(draft.selectedAccountId),
+  };
+}
+
+function emptyToNull(value: string): string | null {
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function emptyToNumberOrNull(value: string): number | null {
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? Number(trimmed) : null;
+}
+
+function formatEffectiveMemory(settings: EffectiveInstanceSettings | null, t: Translate): string {
+  if (!settings) {
+    return t("common.unknown");
+  }
+
+  if (settings.minMemoryMb === null && settings.maxMemoryMb === null) {
+    return t("settings.minecraftDefault");
+  }
+
+  if (settings.minMemoryMb !== null && settings.maxMemoryMb !== null) {
+    return t("settings.memoryRange", {
+      min: settings.minMemoryMb,
+      max: settings.maxMemoryMb,
+    });
+  }
+
+  if (settings.minMemoryMb !== null) {
+    return t("settings.memoryMinOnly", { min: settings.minMemoryMb });
+  }
+
+  return t("settings.memoryMaxOnly", { max: settings.maxMemoryMb ?? "" });
+}
+
+function formatEffectiveAccount(
+  settings: EffectiveInstanceSettings | null,
+  accounts: Accounts,
+  t: Translate,
+): string {
+  if (!settings) {
+    return t("common.unknown");
+  }
+  if (!settings.selectedAccountId) {
+    return t("settings.noAccount");
+  }
+  return accounts[settings.selectedAccountId]?.minecraft.username ?? settings.selectedAccountId;
+}
+
+function rawMessage(text: string): NotificationMessage {
+  return { type: "raw", text };
+}
+
+function translatedMessage(key: MessageKey, values?: MessageValues): NotificationMessage {
+  return { type: "translated", key, values };
+}
+
+function progressMessage(
+  prefixKey: MessageKey,
+  prefixValues: MessageValues = {},
+  stageKey: ProgressStageKey = "preparing",
+  stageValues: MessageValues = {},
+  counts?: readonly [finished: number, total: number],
+): NotificationMessage {
+  return {
+    type: "progress",
+    prefixKey,
+    prefixValues,
+    stageKey,
+    stageValues,
+    counts,
+  };
+}
+
+function formatNotificationMessage(message: NotificationMessage, t: Translate): string {
+  if (message.type === "raw") {
+    return message.text;
+  }
+
+  if (message.type === "translated") {
+    return t(message.key, message.values);
+  }
+
+  const prefix = t(message.prefixKey, message.prefixValues);
+  const stage = t(progressStageMessageKey(message.stageKey), message.stageValues);
+  if (!message.counts) {
+    return t("progress.stageMessage", { prefix, stage });
+  }
+
+  return t("progress.countMessage", {
+    prefix,
+    stage,
+    finished: message.counts[0],
+    total: message.counts[1],
+  });
+}
+
+function progressStageMessageKey(stageKey: ProgressStageKey): MessageKey {
+  if (stageKey === "preparing") {
+    return "progress.preparing";
+  }
+  if (stageKey === "java") {
+    return "progress.stage.java";
+  }
+  if (stageKey === "resources") {
+    return "progress.stage.resources";
+  }
+  if (stageKey === "launch") {
+    return "progress.stage.launch";
+  }
+  if (stageKey === "neoforgeInstaller") {
+    return "progress.stage.neoforgeInstaller";
+  }
+  return "progress.stage.javaRuntime";
+}
+
+function makeProgressUpdater(
+  updateNotification: (id: number, patch: Partial<Omit<Notification, "id">>) => void,
+  notificationId: number,
+  prefixKey: MessageKey,
+  prefixValues: MessageValues = {},
+): (message: ProgressMessage) => void {
+  let stageKey: ProgressStageKey = "preparing";
+  let stageValues: MessageValues = {};
+  return ([type, content]) => {
+    if (type === "stage") {
+      updateNotification(notificationId, {
+        message: progressMessage(prefixKey, prefixValues, content.key, content.values),
+      });
+      stageKey = content.key;
+      stageValues = content.values ?? {};
+      return;
+    }
+
+    updateNotification(notificationId, {
+      message: progressMessage(prefixKey, prefixValues, stageKey, stageValues, content),
+    });
+  };
+}
+
+function LanguageSelector() {
+  const { locale, setLocale, t } = useI18n();
+
+  return (
+    <label className="language-selector">
+      <span>{t("language.label")}</span>
+      <select
+        value={locale}
+        onChange={({ target }) => setLocale(target.value as LocaleId)}
+      >
+        {localeOptions.map((option) => (
+          <option key={option.id} value={option.id}>
+            {t(option.labelKey)}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 

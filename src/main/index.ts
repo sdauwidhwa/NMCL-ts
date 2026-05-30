@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, Menu } from "electron";
 
 import { registerGeneratedIpc } from "../generated/main-ipc.js";
 
@@ -14,6 +14,7 @@ async function createWindow(): Promise<void> {
   const window = new BrowserWindow({
     width: 900,
     height: 700,
+    autoHideMenuBar: true,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -32,6 +33,7 @@ async function createWindow(): Promise<void> {
 }
 
 app.whenReady().then(async () => {
+  Menu.setApplicationMenu(null);
   await createWindow();
 
   app.on("activate", () => {

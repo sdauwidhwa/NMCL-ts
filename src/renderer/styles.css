@@ -31,7 +31,8 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
 }
 
@@ -63,6 +64,15 @@ input {
   border-radius: 0;
   padding: 2px 5px;
   background: #fff;
+}
+
+select {
+  min-height: 24px;
+  border: 1px solid #aaa;
+  border-radius: 0;
+  padding: 2px 5px;
+  background: #fff;
+  color: #111;
 }
 
 h1,
@@ -127,6 +137,23 @@ p {
   flex-direction: column;
   gap: 0;
   padding: 0 3px;
+}
+
+.language-selector {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 3px;
+  color: #333;
+}
+
+.language-selector span {
+  font-weight: 600;
+}
+
+.language-selector select {
+  width: 100%;
 }
 
 .nav-label {
@@ -315,6 +342,127 @@ p {
   min-width: 180px;
   overflow-wrap: anywhere;
   text-align: left;
+}
+
+.detail-panel {
+  flex: 0 0 auto;
+  border: 1px solid #000;
+  padding: 3px;
+  background: #dfd;
+}
+
+.detail-panel h3 {
+  padding-bottom: 2px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 2px 6px;
+  align-items: center;
+}
+
+.detail-grid span {
+  color: #333;
+}
+
+.detail-grid strong {
+  overflow-wrap: anywhere;
+}
+
+.runtime-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid #000;
+  background: #dee;
+}
+
+.runtime-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) 86px auto;
+  gap: 4px;
+  align-items: start;
+  border-bottom: 1px solid #aaa;
+  padding: 3px;
+  background: #dfd;
+}
+
+.runtime-row:last-child {
+  border-bottom: 0;
+}
+
+.runtime-main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.runtime-main strong,
+.runtime-main span,
+.runtime-main code {
+  overflow-wrap: anywhere;
+}
+
+.runtime-main code {
+  color: #333;
+  font-family: "Courier New", monospace;
+  font-size: 12px;
+}
+
+.runtime-status {
+  border: 1px solid #999;
+  padding: 2px 4px;
+  text-align: center;
+  background: #eee;
+}
+
+.runtime-status.installed {
+  background: #b9d9b9;
+}
+
+.settings-section {
+  flex: 0 0 auto;
+  border: 1px solid #000;
+  padding: 3px;
+  background: #dfd;
+}
+
+.settings-section h3 {
+  padding-bottom: 3px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 4px;
+  align-items: end;
+}
+
+.settings-grid label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-grid label span {
+  color: #333;
+  font-weight: 600;
+}
+
+.settings-grid input,
+.settings-grid select {
+  width: 100%;
+  min-width: 0;
 }
 
 .empty-page,

@@ -1,9 +1,9 @@
-import path, { join as pjoin } from "node:path";
+import os from "node:os";
+import { join as pjoin } from "node:path";
 
 import { ObjectFileMapper } from "../utils/common.js";
 
-const DIR_MC = pjoin(process.cwd(), ".minecraft");
-const PATH_ACCOUNT_JSON = path.join(DIR_MC, "accounts.json");
+const PATH_ACCOUNT_JSON = pjoin(os.homedir(), ".nmcl", "accounts.json");
 
 export type MicrosoftAccountTokens = {
   readonly refresh_token: string;

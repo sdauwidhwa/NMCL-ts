@@ -14,6 +14,7 @@ type ResponseLike = {
   readonly status: number;
   readonly body: NodeJS.ReadableStream;
   json(): Promise<unknown>;
+  text(): Promise<string>;
 };
 
 type FetchOptions = Record<string, unknown> & {
@@ -90,6 +91,10 @@ export async function fetchWithCache(url: string, options: FetchOptions = {}): P
 
 export async function fetchJson<T>(url: string, options: FetchOptions = {}): Promise<T> {
   return (await fetchWithCache(url, options)).json() as Promise<T>;
+}
+
+export async function fetchText(url: string, options: FetchOptions = {}): Promise<string> {
+  return (await fetchWithCache(url, options)).text();
 }
 
 const downloadTemp = {
@@ -224,6 +229,15 @@ export class ObjectFileMapper<TData extends object> {
   set(data: TData): void {
     this.data = data;
     this.scheduleWrite();
+  }
+
+  async setAndFlush(data: TData): Promise<void> {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.data = data;
+    await this.writeAndExpire();
   }
 
   private scheduleWrite(): void {
