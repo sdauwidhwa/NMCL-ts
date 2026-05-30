@@ -6,19 +6,17 @@
   "main": "dist/main/index.js",
   "scripts": {
     "postinstall": "node devtools/ensure-electron.mjs",
-    "generate": "node devtools/generate-ipc.mjs",
-    "predev": "node devtools/generate-ipc.mjs",
-    "dev": "concurrently -k -n renderer,electron -c cyan,magenta \"npm:dev:renderer\" \"wait-on http://127.0.0.1:5173 && npm run dev:electron\"",
+    "generate:ipc": "node devtools/generate-ipc.mjs",
+    "dev": "npm run generate:ipc && concurrently -k -n renderer,electron -c cyan,magenta \"npm:dev:renderer\" \"wait-on http://127.0.0.1:5173 && npm run dev:electron\"",
     "dev:renderer": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "dev:electron": "npm run build:electron && node devtools/run-electron-dev.mjs",
-    "fix:electron": "node devtools/ensure-electron.mjs",
-    "prebuild": "node devtools/generate-ipc.mjs",
-    "build": "npm run build:electron && npm run build:renderer",
+    "build": "npm run generate:ipc && npm run build:electron && npm run build:renderer",
     "build:electron": "tsc -p src/main/tsconfig.json && npm run build:preload",
     "build:preload": "vite build --config vite.preload.config.ts",
     "build:renderer": "vite build",
-    "pretypecheck": "node devtools/generate-ipc.mjs",
-    "typecheck": "tsc --noEmit -p src/main/tsconfig.json && tsc --noEmit -p src/renderer/tsconfig.json"
+    "typecheck": "npm run generate:ipc && npm run typecheck:main && npm run typecheck:renderer",
+    "typecheck:main": "tsc --noEmit -p src/main/tsconfig.json",
+    "typecheck:renderer": "tsc --noEmit -p src/renderer/tsconfig.json"
   },
   "dependencies": {
     "adm-zip": "^0.5.17",

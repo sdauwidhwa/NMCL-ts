@@ -7,7 +7,7 @@ This repo contains the first TS-port step for NMCL: a small framework that turns
 Annotate exported main-process functions with `@ipcApi` in `src/main/api/**/*.ts`, then run:
 
 ```sh
-npm run generate
+npm run generate:ipc
 ```
 
 `npm run build` and `npm run typecheck` run the generator first.
