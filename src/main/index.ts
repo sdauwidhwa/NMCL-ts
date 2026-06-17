@@ -22,7 +22,7 @@ async function createWindow(): Promise<void> {
     },
   });
 
-  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  const devServerUrl = getArgValue("dev-server-url") ?? process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
     await window.loadURL(devServerUrl);
     window.webContents.openDevTools();
@@ -48,3 +48,8 @@ app.on("window-all-closed", () => {
     app.quit();
   }
 });
+
+function getArgValue(name: string): string | null {
+  const prefix = `--${name}=`;
+  return process.argv.find((arg) => arg.startsWith(prefix))?.slice(prefix.length) ?? null;
+}

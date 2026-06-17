@@ -8,10 +8,16 @@ const SETTINGS_VERSION = 1;
 
 export type LocaleId = "en" | "zh-CN";
 export type DownloadMirrorMode = "official" | "custom";
+export type DependencyInstallMode = "preview" | "auto";
 
 export type DownloadMirrorSettings = {
   readonly mode: DownloadMirrorMode;
   readonly customBaseUrl: string | null;
+};
+
+export type ModManagerSettings = {
+  readonly curseForgeApiKey: string | null;
+  readonly dependencyInstallMode: DependencyInstallMode;
 };
 
 export type InstanceSettingsProfile = {
@@ -27,6 +33,7 @@ export type LauncherSettings = {
   readonly version: typeof SETTINGS_VERSION;
   readonly language: LocaleId;
   readonly downloadMirror: DownloadMirrorSettings;
+  readonly modManager: ModManagerSettings;
   readonly defaultInstance: InstanceSettingsProfile;
   readonly instances: Record<string, InstanceSettingsProfile>;
 };
@@ -34,6 +41,7 @@ export type LauncherSettings = {
 export type LauncherSettingsPatch = {
   readonly language?: LocaleId;
   readonly downloadMirror?: Partial<DownloadMirrorSettings>;
+  readonly modManager?: Partial<ModManagerSettings>;
   readonly defaultInstance?: Partial<InstanceSettingsProfile>;
 };
 
@@ -73,6 +81,10 @@ export async function update_launcher_settings({ patch }: UpdateLauncherSettings
     downloadMirror: normalizeDownloadMirror({
       ...current.downloadMirror,
       ...(patch.downloadMirror ?? {}),
+    }),
+    modManager: normalizeModManager({
+      ...current.modManager,
+      ...(patch.modManager ?? {}),
     }),
     defaultInstance: normalizeInstanceSettingsProfile({
       ...current.defaultInstance,
@@ -171,6 +183,10 @@ function defaultLauncherSettings(): LauncherSettings {
       mode: "official",
       customBaseUrl: null,
     },
+    modManager: {
+      curseForgeApiKey: null,
+      dependencyInstallMode: "preview",
+    },
     defaultInstance: emptyInstanceSettingsProfile(),
     instances: {},
   };
@@ -191,6 +207,7 @@ function normalizeLauncherSettings(input: Partial<LauncherSettings>): LauncherSe
     version: SETTINGS_VERSION,
     language: input.language === "zh-CN" ? "zh-CN" : defaults.language,
     downloadMirror: normalizeDownloadMirror(input.downloadMirror ?? defaults.downloadMirror),
+    modManager: normalizeModManager(input.modManager ?? defaults.modManager),
     defaultInstance: normalizeInstanceSettingsProfile(input.defaultInstance ?? defaults.defaultInstance),
     instances: normalizeInstanceSettingsMap(input.instances),
   };
@@ -200,6 +217,13 @@ function normalizeDownloadMirror(input: Partial<DownloadMirrorSettings>): Downlo
   return {
     mode: input.mode === "custom" ? "custom" : "official",
     customBaseUrl: normalizeNullableString(input.customBaseUrl),
+  };
+}
+
+function normalizeModManager(input: Partial<ModManagerSettings>): ModManagerSettings {
+  return {
+    curseForgeApiKey: normalizeNullableString(input.curseForgeApiKey),
+    dependencyInstallMode: input.dependencyInstallMode === "auto" ? "auto" : "preview",
   };
 }
 

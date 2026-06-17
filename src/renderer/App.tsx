@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import {
   localeOptions,
@@ -17,10 +17,17 @@ type JavaRequirement = Awaited<ReturnType<typeof globalThis.api.get_instance_jav
 type LauncherSettings = Awaited<ReturnType<typeof globalThis.api.get_launcher_settings>>;
 type InstanceSettingsProfile = Awaited<ReturnType<typeof globalThis.api.get_instance_settings>>;
 type EffectiveInstanceSettings = Awaited<ReturnType<typeof globalThis.api.get_effective_instance_settings>>;
+type InstanceModsView = Awaited<ReturnType<typeof globalThis.api.get_instance_mods>>;
+type InstanceModEntry = InstanceModsView["selected"][number];
+type UntrackedInstanceMod = InstanceModsView["untracked"][number];
+type ModSearchResult = Awaited<ReturnType<typeof globalThis.api.search_mod_projects>>[number];
+type ModInstallPlan = Awaited<ReturnType<typeof globalThis.api.resolve_mod_install>>;
+type ModSource = "modrinth" | "curseforge";
+type ModLoaderId = "minecraft" | "fabric" | "forge" | "neoforge" | "quilt";
 type StageProgressMessage = readonly [
   "stage",
   {
-    readonly key: "java" | "resources" | "launch" | "javaRuntime" | "neoforgeInstaller";
+    readonly key: "java" | "resources" | "launch" | "javaRuntime" | "neoforgeInstaller" | "mods";
     readonly values?: Readonly<Record<string, string | number>>;
   },
 ];
@@ -478,6 +485,7 @@ function InstanceDetail({
   const [javaRequirement, setJavaRequirement] = useState<JavaRequirement | null>(null);
   const [instanceSettings, setInstanceSettings] = useState<InstanceSettingsProfile | null>(null);
   const [effectiveSettings, setEffectiveSettings] = useState<EffectiveInstanceSettings | null>(null);
+  const [modsView, setModsView] = useState<InstanceModsView | null>(null);
   const [activeLaunch, setActiveLaunch] = useState<ReturnType<typeof globalThis.apiAbortable.launch_instance> | null>(null);
 
   useEffect(() => {
@@ -485,17 +493,20 @@ function InstanceDetail({
     setJavaRequirement(null);
     setInstanceSettings(null);
     setEffectiveSettings(null);
+    setModsView(null);
 
     void Promise.all([
       globalThis.api.get_instance_java_requirement({ inst_name: instance }),
       globalThis.api.get_instance_settings({ inst_name: instance }),
       globalThis.api.get_effective_instance_settings({ inst_name: instance }),
+      globalThis.api.get_instance_mods({ inst_name: instance }),
     ])
-      .then(([requirement, settings, effective]) => {
+      .then(([requirement, settings, effective, mods]) => {
         if (!cancelled) {
           setJavaRequirement(requirement);
           setInstanceSettings(settings);
           setEffectiveSettings(effective);
+          setModsView(mods);
         }
       })
       .catch((error: unknown) => {
@@ -597,6 +608,378 @@ function InstanceDetail({
           title={t("settings.instanceOverrides")}
         />
       )}
+      <ModManagerPanel
+        addNotification={addNotification}
+        instance={instance}
+        modsView={modsView}
+        onRefresh={setModsView}
+        updateNotification={updateNotification}
+      />
+    </div>
+  );
+}
+
+function ModManagerPanel({
+  addNotification,
+  instance,
+  modsView,
+  onRefresh,
+  updateNotification,
+}: {
+  readonly addNotification: (message: NotificationMessage, closable?: boolean) => number;
+  readonly instance: string;
+  readonly modsView: InstanceModsView | null;
+  readonly onRefresh: (view: InstanceModsView) => void;
+  readonly updateNotification: (id: number, patch: Partial<Omit<Notification, "id">>) => void;
+}) {
+  const { optionLabel, t } = useI18n();
+  const [source, setSource] = useState<ModSource>("modrinth");
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<readonly ModSearchResult[]>([]);
+  const [plan, setPlan] = useState<ModInstallPlan | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [activeInstall, setActiveInstall] = useState<ReturnType<typeof globalThis.apiAbortable.install_mod_plan> | null>(null);
+
+  useEffect(() => {
+    setResults([]);
+    setPlan(null);
+  }, [instance]);
+
+  const refresh = () => {
+    void globalThis.api
+      .get_instance_mods({ inst_name: instance })
+      .then(onRefresh)
+      .catch((error: unknown) => addNotification(rawMessage(formatError(error)), true));
+  };
+
+  const setEnabled = (modId: string, enabled: boolean) => {
+    setBusy(true);
+    void globalThis.api
+      .set_instance_mod_enabled({ inst_name: instance, mod_id: modId, enabled })
+      .then(onRefresh)
+      .catch((error: unknown) => addNotification(translatedMessage("mods.enableFailed", { error: formatError(error) }), true))
+      .finally(() => setBusy(false));
+  };
+
+  const search = () => {
+    if (!modsView || (source === "curseforge" && !modsView.curseForgeReady)) {
+      return;
+    }
+    setBusy(true);
+    setPlan(null);
+    void globalThis.api
+      .search_mod_projects({ inst_name: instance, source, query, offset: 0 })
+      .then(setResults)
+      .catch((error: unknown) => addNotification(translatedMessage("mods.searchFailed", { error: formatError(error) }), true))
+      .finally(() => setBusy(false));
+  };
+
+  const installPlan = (nextPlan: ModInstallPlan) => {
+    const notificationId = addNotification(progressMessage("mods.installingPrefix"));
+    const updateProgress = makeProgressUpdater(updateNotification, notificationId, "mods.installingPrefix");
+    const call = globalThis.apiAbortable.install_mod_plan({ plan: nextPlan }, updateProgress);
+    setActiveInstall(call);
+    void call.promise
+      .then((view) => {
+        onRefresh(view);
+        setPlan(null);
+        updateNotification(notificationId, {
+          message: translatedMessage("mods.installed"),
+          closable: true,
+        });
+      })
+      .catch((error: unknown) => {
+        updateNotification(notificationId, {
+          message: translatedMessage("mods.installFailed", { error: formatError(error) }),
+          closable: true,
+        });
+      })
+      .finally(() => setActiveInstall((current) => (current?.callId === call.callId ? null : current)));
+  };
+
+  const resolveProject = (project: ModSearchResult) => {
+    if (!modsView) {
+      return;
+    }
+    setBusy(true);
+    void globalThis.api
+      .resolve_mod_install({ inst_name: instance, source: project.source, project_id: project.projectId })
+      .then((resolved) => {
+        if (resolved.errors.length > 0) {
+          addNotification(translatedMessage("mods.resolveFailed", { error: resolved.errors.join("; ") }), true);
+          return;
+        }
+        if (modsView.dependencyInstallMode === "auto") {
+          installPlan(resolved);
+          return;
+        }
+        setPlan(resolved);
+      })
+      .catch((error: unknown) => addNotification(translatedMessage("mods.resolveFailed", { error: formatError(error) }), true))
+      .finally(() => setBusy(false));
+  };
+
+  const importUntracked = (fileName: string, metadata: { readonly name: string; readonly loaders: readonly ModLoaderId[]; readonly minecraftVersions: readonly string[] }) => {
+    setBusy(true);
+    void globalThis.api
+      .import_untracked_mod({ inst_name: instance, file_name: fileName, metadata })
+      .then(onRefresh)
+      .catch((error: unknown) => addNotification(translatedMessage("mods.importFailed", { error: formatError(error) }), true))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <section className="settings-section mod-manager">
+      <header className="section-header">
+        <div>
+          <h3>{t("mods.title")}</h3>
+          <span>
+            {modsView
+              ? t("mods.target", {
+                  version: modsView.target.minecraftVersion,
+                  loader: optionLabel(modsView.target.loader),
+                })
+              : t("settings.loading")}
+          </span>
+        </div>
+        <div className="inline-actions">
+          <button onClick={refresh}>{t("common.refresh")}</button>
+          <button disabled={!activeInstall} onClick={() => activeInstall?.abort()}>
+            {t("common.abort")}
+          </button>
+        </div>
+      </header>
+
+      {!modsView ? (
+        <div className="empty-state">{t("settings.loading")}</div>
+      ) : (
+        <>
+          <div className="mod-block">
+            <h4>{t("mods.selected")}</h4>
+            {modsView.selected.length === 0 ? (
+              <div className="empty-state">{t("mods.noSelected")}</div>
+            ) : (
+              <div className="mod-list">
+                {modsView.selected.map((entry) => (
+                  <ModRow
+                    action={
+                      <button disabled={busy || Boolean(activeInstall)} onClick={() => setEnabled(entry.mod.id, !entry.enabled)}>
+                        {entry.enabled ? t("common.disable") : t("common.enable")}
+                      </button>
+                    }
+                    entry={entry}
+                    key={entry.mod.id}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="mod-block">
+            <h4>{t("mods.available")}</h4>
+            {[...modsView.compatibleTracked, ...modsView.compatibleManual].length === 0 ? (
+              <div className="empty-state">{t("mods.noAvailable")}</div>
+            ) : (
+              <div className="mod-list">
+                {[...modsView.compatibleTracked, ...modsView.compatibleManual].map((entry) => (
+                  <ModRow
+                    action={
+                      <button disabled={busy || Boolean(activeInstall)} onClick={() => setEnabled(entry.mod.id, true)}>
+                        {t("common.enable")}
+                      </button>
+                    }
+                    entry={entry}
+                    key={entry.mod.id}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="mod-block">
+            <h4>{t("mods.addFromSource")}</h4>
+            <div className="mod-search-row">
+              <label>
+                <span>{t("mods.source")}</span>
+                <select value={source} onChange={({ target }) => setSource(target.value as ModSource)}>
+                  <option value="modrinth">{optionLabel("modrinth")}</option>
+                  <option value="curseforge">{optionLabel("curseforge")}</option>
+                </select>
+              </label>
+              <label>
+                <span>{t("mods.query")}</span>
+                <input
+                  onChange={({ target }) => setQuery(target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      search();
+                    }
+                  }}
+                  placeholder={t("mods.searchPlaceholder")}
+                  value={query}
+                />
+              </label>
+              <button disabled={busy || Boolean(activeInstall) || (source === "curseforge" && !modsView.curseForgeReady)} onClick={search}>
+                {t("common.search")}
+              </button>
+              {source === "curseforge" && !modsView.curseForgeReady && (
+                <span className="muted">{t("mods.curseForgeDisabled")}</span>
+              )}
+            </div>
+            {results.length > 0 && (
+              <div className="mod-list">
+                {results.map((result) => (
+                  <div className="mod-row" key={`${result.source}:${result.projectId}`}>
+                    <div className="mod-main">
+                      <strong>{result.title}</strong>
+                      <span>{result.description}</span>
+                      <span>
+                        {optionLabel(result.source)}
+                        {result.author ? ` / ${result.author}` : ""} / {t("mods.downloads", { count: result.downloads })}
+                      </span>
+                    </div>
+                    <button disabled={busy || Boolean(activeInstall)} onClick={() => resolveProject(result)}>
+                      {t("mods.resolve")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {plan && (
+              <div className="install-plan">
+                <div className="section-header">
+                  <h4>{t("mods.installPlan")}</h4>
+                  <button disabled={Boolean(activeInstall)} onClick={() => installPlan(plan)}>
+                    {t("common.install")}
+                  </button>
+                </div>
+                <div className="mod-list">
+                  {plan.items.map((item) => (
+                    <div className="mod-row" key={item.id}>
+                      <div className="mod-main">
+                        <strong>{item.projectTitle}</strong>
+                        <span>{item.fileName}</span>
+                        <span>
+                          {item.versionNumber} / {formatList(item.loaders.map(optionLabel))} / {formatList(item.minecraftVersions)}
+                        </span>
+                        {item.requiredBy.length > 0 && (
+                          <span>{t("mods.requiredBy", { names: item.requiredBy.join(", ") })}</span>
+                        )}
+                      </div>
+                      <span className={item.installed ? "runtime-status installed" : "runtime-status"}>
+                        {item.installed ? t("java.status.installed") : t("common.install")}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="mod-block">
+            <h4>{t("mods.untracked")}</h4>
+            {modsView.untracked.length === 0 ? (
+              <div className="empty-state">{t("mods.noUntracked")}</div>
+            ) : (
+              <div className="mod-list">
+                {modsView.untracked.map((mod) => (
+                  <ManualImportRow
+                    disabled={busy || Boolean(activeInstall)}
+                    key={mod.fileName}
+                    mod={mod}
+                    onImport={importUntracked}
+                    target={modsView.target}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function ModRow({
+  action,
+  entry,
+}: {
+  readonly action: ReactNode;
+  readonly entry: InstanceModEntry;
+}) {
+  const { optionLabel } = useI18n();
+  const mod = entry.mod;
+  const source = mod.state === "tracked" ? optionLabel(mod.source) : "Manual";
+  return (
+    <div className={entry.compatible ? "mod-row" : "mod-row incompatible"}>
+      <div className="mod-main">
+        <strong>{mod.name}</strong>
+        <span>{source} / {mod.filename}</span>
+        <span>{formatList(mod.loaders.map(optionLabel))} / {formatList(mod.minecraftVersions)}</span>
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function ManualImportRow({
+  disabled,
+  mod,
+  onImport,
+  target,
+}: {
+  readonly disabled: boolean;
+  readonly mod: UntrackedInstanceMod;
+  readonly onImport: (fileName: string, metadata: { readonly name: string; readonly loaders: readonly ModLoaderId[]; readonly minecraftVersions: readonly string[] }) => void;
+  readonly target: InstanceModsView["target"];
+}) {
+  const { optionLabel, t } = useI18n();
+  const [name, setName] = useState(() => mod.fileName.replace(/\.jar$/i, ""));
+  const [minecraftVersions, setMinecraftVersions] = useState(target.minecraftVersion);
+  const [loaders, setLoaders] = useState<string>(target.loader);
+
+  useEffect(() => {
+    setName(mod.fileName.replace(/\.jar$/i, ""));
+    setMinecraftVersions(target.minecraftVersion);
+    setLoaders(target.loader);
+  }, [mod.fileName, target.loader, target.minecraftVersion]);
+
+  return (
+    <div className="manual-import-row">
+      <div className="mod-main">
+        <strong>{mod.fileName}</strong>
+        <span>
+          SHA-1 {mod.sha1}
+          {mod.conflict ? ` / ${t("mods.untrackedConflict")}` : ""}
+        </span>
+      </div>
+      <div className="manual-import-grid">
+        <label>
+          <span>{t("mods.importName")}</span>
+          <input value={name} onChange={({ target: input }) => setName(input.value)} />
+        </label>
+        <label>
+          <span>{t("mods.importVersions")}</span>
+          <input value={minecraftVersions} onChange={({ target: input }) => setMinecraftVersions(input.value)} />
+        </label>
+        <label>
+          <span>{t("mods.importLoaders")}</span>
+          <input value={loaders} onChange={({ target: input }) => setLoaders(input.value)} />
+        </label>
+        <button
+          disabled={disabled || name.trim().length === 0}
+          onClick={() =>
+            onImport(mod.fileName, {
+              name,
+              minecraftVersions: splitCsv(minecraftVersions),
+              loaders: splitCsv(loaders).map((loader) => loader as ModLoaderId),
+            })
+          }
+          title={`${optionLabel(target.loader)} / ${target.minecraftVersion}`}
+        >
+          {t("mods.importSubmit")}
+        </button>
+      </div>
     </div>
   );
 }
@@ -649,6 +1032,8 @@ function SettingsPage({
   const [settings, setSettings] = useState<LauncherSettings | null>(null);
   const [mirrorMode, setMirrorMode] = useState<"official" | "custom">("official");
   const [customBaseUrl, setCustomBaseUrl] = useState("");
+  const [curseForgeApiKey, setCurseForgeApiKey] = useState("");
+  const [dependencyInstallMode, setDependencyInstallMode] = useState<"preview" | "auto">("preview");
 
   const refresh = useCallback(() => {
     void globalThis.api
@@ -657,6 +1042,8 @@ function SettingsPage({
         setSettings(nextSettings);
         setMirrorMode(nextSettings.downloadMirror.mode);
         setCustomBaseUrl(nextSettings.downloadMirror.customBaseUrl ?? "");
+        setCurseForgeApiKey(nextSettings.modManager.curseForgeApiKey ?? "");
+        setDependencyInstallMode(nextSettings.modManager.dependencyInstallMode);
       })
       .catch((error: unknown) => addNotification(rawMessage(formatError(error)), true));
   }, [addNotification]);
@@ -679,6 +1066,24 @@ function SettingsPage({
         setSettings(nextSettings);
         setMirrorMode(nextSettings.downloadMirror.mode);
         setCustomBaseUrl(nextSettings.downloadMirror.customBaseUrl ?? "");
+      })
+      .catch((error: unknown) => addNotification(rawMessage(formatError(error)), true));
+  };
+
+  const saveModManager = () => {
+    void globalThis.api
+      .update_launcher_settings({
+        patch: {
+          modManager: {
+            curseForgeApiKey,
+            dependencyInstallMode,
+          },
+        },
+      })
+      .then((nextSettings) => {
+        setSettings(nextSettings);
+        setCurseForgeApiKey(nextSettings.modManager.curseForgeApiKey ?? "");
+        setDependencyInstallMode(nextSettings.modManager.dependencyInstallMode);
       })
       .catch((error: unknown) => addNotification(rawMessage(formatError(error)), true));
   };
@@ -732,6 +1137,34 @@ function SettingsPage({
         </div>
         <div className="inline-actions">
           <button disabled={!settings} onClick={saveMirror}>{t("settings.saveMirror")}</button>
+        </div>
+      </section>
+
+      <section className="settings-section">
+        <h3>{t("settings.modManager")}</h3>
+        <div className="settings-grid">
+          <label>
+            <span>{t("settings.curseForgeApiKey")}</span>
+            <input
+              onChange={({ target }) => setCurseForgeApiKey(target.value)}
+              placeholder={t("settings.curseForgeApiKeyPlaceholder")}
+              type="password"
+              value={curseForgeApiKey}
+            />
+          </label>
+          <label>
+            <span>{t("settings.dependencyInstallMode")}</span>
+            <select
+              value={dependencyInstallMode}
+              onChange={({ target }) => setDependencyInstallMode(target.value === "auto" ? "auto" : "preview")}
+            >
+              <option value="preview">{t("settings.dependencyMode.preview")}</option>
+              <option value="auto">{t("settings.dependencyMode.auto")}</option>
+            </select>
+          </label>
+        </div>
+        <div className="inline-actions">
+          <button disabled={!settings} onClick={saveModManager}>{t("settings.saveModManager")}</button>
         </div>
       </section>
 
@@ -1104,6 +1537,17 @@ function emptyToNumberOrNull(value: string): number | null {
   return trimmed.length > 0 ? Number(trimmed) : null;
 }
 
+function formatList(values: readonly string[]): string {
+  return values.length > 0 ? values.join(", ") : "-";
+}
+
+function splitCsv(value: string): string[] {
+  return value
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
 function formatEffectiveMemory(settings: EffectiveInstanceSettings | null, t: Translate): string {
   if (!settings) {
     return t("common.unknown");
@@ -1204,6 +1648,9 @@ function progressStageMessageKey(stageKey: ProgressStageKey): MessageKey {
   }
   if (stageKey === "neoforgeInstaller") {
     return "progress.stage.neoforgeInstaller";
+  }
+  if (stageKey === "mods") {
+    return "progress.stage.mods";
   }
   return "progress.stage.javaRuntime";
 }

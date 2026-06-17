@@ -440,6 +440,25 @@ p {
   font-weight: 600;
 }
 
+.section-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.section-header > div:not(.inline-actions) {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.section-header span,
+.muted {
+  color: #555;
+}
+
 .settings-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
@@ -463,6 +482,111 @@ p {
 .settings-grid select {
   width: 100%;
   min-width: 0;
+}
+
+.mod-manager {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mod-block {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mod-block h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mod-list {
+  display: flex;
+  max-height: 220px;
+  flex-direction: column;
+  overflow-y: auto;
+  border: 1px solid #aaa;
+  background: #dee;
+}
+
+.mod-row,
+.manual-import-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) auto;
+  gap: 4px;
+  align-items: start;
+  border-bottom: 1px solid #aaa;
+  padding: 3px;
+  background: #dfd;
+}
+
+.mod-row:last-child,
+.manual-import-row:last-child {
+  border-bottom: 0;
+}
+
+.mod-row.incompatible {
+  background: #ead6d6;
+}
+
+.mod-main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.mod-main strong,
+.mod-main span {
+  overflow-wrap: anywhere;
+}
+
+.mod-main span {
+  color: #333;
+}
+
+.mod-search-row,
+.manual-import-grid {
+  display: grid;
+  grid-template-columns: minmax(110px, 160px) minmax(180px, 1fr) auto auto;
+  gap: 3px;
+  align-items: end;
+}
+
+.mod-search-row label,
+.manual-import-grid label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mod-search-row label span,
+.manual-import-grid label span {
+  color: #333;
+  font-weight: 600;
+}
+
+.mod-search-row input,
+.mod-search-row select,
+.manual-import-grid input {
+  width: 100%;
+  min-width: 0;
+}
+
+.manual-import-row {
+  grid-template-columns: minmax(180px, 1fr) minmax(320px, 2fr);
+}
+
+.install-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 3px;
 }
 
 .empty-page,

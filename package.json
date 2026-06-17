@@ -9,7 +9,7 @@
     "generate:ipc": "node devtools/generate-ipc.mjs",
     "dev": "npm run generate:ipc && concurrently -k -n renderer,electron -c cyan,magenta \"npm:dev:renderer\" \"wait-on http://127.0.0.1:5173 && npm run dev:electron\"",
     "dev:renderer": "vite --host 127.0.0.1 --port 5173 --strictPort",
-    "dev:electron": "npm run build:electron && node devtools/run-electron-dev.mjs",
+    "dev:electron": "npm run build:electron && electron . --dev-server-url=http://127.0.0.1:5173",
     "build": "npm run generate:ipc && npm run build:electron && npm run build:renderer",
     "build:electron": "tsc -p src/main/tsconfig.json && npm run build:preload",
     "build:preload": "vite build --config vite.preload.config.ts",

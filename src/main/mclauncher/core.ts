@@ -403,6 +403,17 @@ async function composeManifest(
         },
       },
     );
+  } else if (modloaderType === FABRICS_MODLOADER) {
+    manifest.nmcl = deepMerge(
+      isPlainObject(manifest.nmcl) ? manifest.nmcl : {},
+      {
+        modloader: {
+          type: FABRICS_MODLOADER,
+          version: modloaderVersion,
+          vanilla: vanillaVersion,
+        },
+      },
+    );
   }
 
   return { manifest, patches };

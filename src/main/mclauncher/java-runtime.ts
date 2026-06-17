@@ -11,7 +11,7 @@ const JAVA_RUNTIME_CATALOG_URL =
   "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 const LEGACY_JAVA_COMPONENT = "jre-legacy";
 
-export type ProgressStageKey = "java" | "resources" | "launch" | "javaRuntime" | "neoforgeInstaller";
+export type ProgressStageKey = "java" | "resources" | "launch" | "javaRuntime" | "neoforgeInstaller" | "mods";
 
 export type ProgressStageMessage = {
   readonly key: ProgressStageKey;
