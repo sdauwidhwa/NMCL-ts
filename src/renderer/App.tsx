@@ -1579,10 +1579,12 @@ function formatEffectiveAccount(
   if (!settings) {
     return t("common.unknown");
   }
-  if (!settings.selectedAccountId) {
+  // Mirrors launch_instance: with no account selected, the first stored account is used.
+  const accountId = settings.selectedAccountId ?? Object.keys(accounts)[0];
+  if (!accountId) {
     return t("settings.noAccount");
   }
-  return accounts[settings.selectedAccountId]?.minecraft.username ?? settings.selectedAccountId;
+  return accounts[accountId]?.minecraft.username ?? accountId;
 }
 
 function rawMessage(text: string): NotificationMessage {

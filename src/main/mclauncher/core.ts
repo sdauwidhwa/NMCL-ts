@@ -6,7 +6,7 @@ import AdmZip from "adm-zip";
 import { format } from "date-fns";
 
 import { downloadFile, fetchJson } from "../utils/common.js";
-import { useAccount } from "./auth.js";
+import { get_accounts, useAccount } from "./auth.js";
 import {
   ensureManagedJavaRuntime,
   getManifestJavaRequirement,
@@ -188,7 +188,9 @@ export async function launch_instance({
 
   const effectiveSettings = await getEffectiveInstanceSettings(instName);
   const account = await useAccount(
-    selectedAccount !== undefined ? selectedAccount : effectiveSettings.selectedAccountId,
+    selectedAccount !== undefined
+      ? selectedAccount
+      : effectiveSettings.selectedAccountId ?? Object.keys(await get_accounts())[0] ?? null,
   );
   const currentInstanceDir = pjoin(DIR_INSTS, instName);
   const manifestPath = pjoin(currentInstanceDir, "manifest.json");
